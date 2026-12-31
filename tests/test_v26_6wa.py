@@ -31,7 +31,20 @@ HARNESS = B.HARNESS.replace('i < dn && i < 16 &&', 'i < dn && (i < 16 || g_full)
       inject(0, 0x82, inst, dst, g_self, fkt, 0xD, a, 6);
       return;
     }
-    if (fkt == 0xC05 && g_waRefuse) {
+    if (fkt == 0xC05 && g_waRefuse == 3 && tx == 1) { g_fakeMs += 4000; return; }  // v2.9.04: type 1 unanswered
+    if (fkt == 0xC05 && g_waRefuse == 7 && tx == 2) { g_fakeMs += 4000; return; }  // v2.9.09: type 2 unanswered
+    if (fkt == 0xC05 && g_waRefuse == 6 && tx == 2) {  // v2.9.09: type 2 refused, type 1 taken
+      const unsigned char e[3] = { d[0], d[1], 0x0c };
+      inject(0, 0x82, inst, dst, g_self, fkt, 9, e, 3);
+      return;
+    }
+    if (fkt == 0xC05 && g_waRefuse == 5 && dn > 1000) { g_fakeMs += 4000; return; }  // v2.9.06: one shot unanswered
+    if (fkt == 0xC05 && g_waRefuse == 4 && dn > 1000) {  // v2.9.06: one shot refused, segments taken
+      const unsigned char e[3] = { d[0], d[1], 0x0c };
+      inject(0, 0x82, inst, dst, g_self, fkt, 9, e, 3);
+      return;
+    }
+    if (fkt == 0xC05 && (g_waRefuse == 1 || (g_waRefuse == 2 && tx == 1))) {
       const unsigned char e[3] = { d[0], d[1], 0x0c };
       inject(0, 0x82, inst, dst, g_self, fkt, 9, e, 3);
       return;
@@ -53,11 +66,26 @@ HARNESS = B.HARNESS.replace('i < dn && i < 16 &&', 'i < dn && (i < 16 || g_full)
       char *q = strstr(f, "lanes::"), *e = strchr(q, '\n');
       h = fopen(HUD_PPS, "w"); fwrite(f, 1, q + 7 - f, h); fputs(strlen(line) > 9 ? line + 9 : "", h); fputs(e, h); fclose(h);
     }
-    else if (!strcmp(cmd, "heldlanes")) { static Guide g; if (waPoly() && g_onScreen && readGuide(g)) { g.active = true; waLanesHeld(g); } }
+    else if (!strcmp(cmd, "routeoff")) {  // v2.9.13: the guidance ends (route state 0), its clear not yet run
+      static char f[4096]; FILE *h = fopen(HUD_PPS, "r"); size_t k = fread(f, 1, sizeof f - 1, h); fclose(h); f[k] = 0;
+      char *q = strstr(f, "route_state:n:"); q[14] = '0';
+      h = fopen(HUD_PPS, "w"); fwrite(f, 1, k, h); fclose(h);
+    }
+    else if (!strcmp(cmd, "routeon")) {  // v2.9.13: a new guidance starts
+      static char f[4096]; FILE *h = fopen(HUD_PPS, "r"); size_t k = fread(f, 1, sizeof f - 1, h); fclose(h); f[k] = 0;
+      char *q = strstr(f, "route_state:n:"); q[14] = '1';
+      h = fopen(HUD_PPS, "w"); fwrite(f, 1, k, h); fclose(h);
+    }
+    else if (!strcmp(cmd, "lanebg")) { g_enabled = 1; g_onScreen = false; waLaneBgStep(); }  // v2.9.03: the worker's background lane step
+    else if (!strcmp(cmd, "laneclear")) miniLaneHide();  // v2.9.08: the no-route clear, the pair's record to 0
+    else if (!strcmp(cmd, "heldlanes")) { g_enabled = 1; g_onScreen = false; waHeldStep(); }  // v2.9.02: the worker's warning step, g_onScreen cleared by the burst
+    else if (!strcmp(cmd, "navheld")) { g_enabled = 1; g_navMs = g_fakeMs; if (g_bgOn) { bgHide(false); g_bgDirty = true; } g_onScreen = false; if (held()) waHeldStep(); }  // v2.9.02: the worker's navigation branch during a warning
     else if (!strcmp(cmd, "adds")) g_fakeMs += (unsigned)atoi(line + 5) * 1000;
     else if (!strcmp(cmd, "check")) { optRead(); bgCheck(); g_fakeMs += 10; bgCheck(); printf("WA %d ON %d SHOWN %d\n", g_bgWa ? 1 : 0, g_bgOn ? 1 : 0, g_shown ? 1 : 0); }
     else if (!strcmp(cmd, "held")) { bool r = waitAll(a != 0); printf("WAIT %d\n", r ? 1 : 0); }
     else if (!strcmp(cmd, "man")) { static Guide g; readGuide(g); g.active = true; drawManeuver(g, "300", "m"); }
+    else if (!strcmp(cmd, "bar")) { static Guide g; readGuide(g); g.active = true; miniBar(g); }  // v2.9.07: the worker's bar step
+    else if (!strcmp(cmd, "bar0")) { static Guide g; readGuide(g); g.active = true; g.dist = 0; miniBar(g); }
     else if (!strcmp(cmd, "left")) { drawClear(); waLeft(); }
     else if (!strcmp(cmd, "navpic")) {  // the BMW navigation swaps its picture in: the answer to it
       const unsigned char d[4] = { 0, (unsigned char)b, 0, (unsigned char)a };
@@ -126,7 +154,7 @@ class V26Wa(unittest.TestCase):
         for l in out.splitlines():
             if l.startswith('C05F '):
                 b = bytes.fromhex(l[5:])
-                assert b[6] == 0x83 and b[9] == 0 and len(b) <= 448
+                assert b[6] == 0x83 and b[9] == 0
                 cur = (b'' if b[7] == 1 else cur) + b[10:]
                 if b[7] == b[8]:
                     got.append((b[0] << 8 | b[1], b[2] << 8 | b[3], b[4] << 8 | b[5], rle16(cur)))
@@ -210,8 +238,85 @@ class V26Wa(unittest.TestCase):
         out = self.run_w('check\nmute 1' + '\nadds 4\ncheck' * 6)
         self.assertIn('the size question is not answered any more', out)
 
+    @staticmethod
+    def txs(out, fkt):
+        return [l.split()[0] for l in out.splitlines() if l[:1].isdigit() and l.split()[3] == fkt]
+
+    def test_picture_segments_type_1(self):
+        # v2.9.09: the whole picture in one C05 call as type 2, RemoveAll and the rest as before (type 0 here)
+        out = self.run_w('check\nbgroute')
+        self.assertEqual(self.txs(out, 'c05'), ['2'])   # one shot
+        self.assertEqual(set(self.txs(out, '220')), {'0'})
+        self.assertIn('(tx 2, one shot)', out)
+        self.assertEqual(len(self.pics(out)), 1)
+        out = self.run_w('touch hud_wa_tx1\ncheck\nbgroute')   # the off switch: type 1 one shot from the start
+        self.assertEqual(self.txs(out, 'c05'), ['1'])
+        self.assertIn('(tx 1, one shot)', out)
+        out = self.run_w('touch hud_wa_seg438\ncheck\nbgroute')   # the off switch: 438-byte segments, still type 2
+        self.assertGreater(len(self.txs(out, 'c05')), 1)
+        self.assertEqual(set(self.txs(out, 'c05')), {'2'})
+        self.assertIn('(tx 2)', out)
+        self.assertNotIn('one shot', out)
+        out = self.run_w('touch hud_wa_tx0\ncheck\nbgroute')   # the off switch: type 0 segments from the start
+        self.assertGreater(len(self.txs(out, 'c05')), 1)
+        self.assertEqual(set(self.txs(out, 'c05')), {'0'})
+        self.assertIn('(tx 0)', out)
+        self.assertEqual(len(self.pics(out)), 1)
+
+    def test_one_shot_refused_falls_back_to_segments(self):
+        # v2.9.06: one shot refused -> 438-byte segments as type 1, not counted towards giving up
+        out = self.run_w('check\nrefuse 4\nbgroute\nbgroute\nbgroute')
+        self.assertIn('v2.9.09 6WA bitmap: type 2 not taken (refused', out)
+        self.assertIn('v2.9.06 6WA bitmap: one shot not taken (refused', out)
+        self.assertIn('back to 438-byte segments for this connection', out)
+        self.assertNotIn('the picture was not taken', out)
+        self.assertEqual(self.txs(out, 'c05')[:2], ['2', '1'])   # type 2 one shot, then type 1 one shot, both refused
+        self.assertEqual(set(self.txs(out, 'c05')[2:]), {'1'})
+        self.assertGreater(len(self.txs(out, 'c05')), 3)
+        self.assertEqual(len(self.pics(out)), 3)   # both refused one shots counted too, then the segments
+        self.assertIn('(tx 1)', out)
+
+    def test_one_shot_unanswered_falls_back_to_segments(self):
+        out = self.run_w('check\nrefuse 5\nbgroute\nbgroute\nbgroute')
+        self.assertIn('type 2 not taken (no answer in 3 s', out)
+        self.assertIn('one shot not taken (no answer in 3 s', out)
+        self.assertEqual(len(self.pics(out)), 3)
+
+    def test_type_1_refused_falls_back(self):
+        # v2.9.05: refused on type 1 -> type 0 for this connection, not counted towards giving up
+        out = self.run_w('touch hud_wa_tx1\ncheck\nrefuse 2\nbgroute\nbgroute\nbgroute\nadds 2\ndist 200\nbgroute')
+        self.assertIn('v2.9.06 6WA bitmap: one shot not taken (refused', out)
+        self.assertIn('v2.9.05 6WA bitmap: type 1 not taken (refused', out)
+        self.assertIn('back to type 0 for this connection', out)
+        self.assertNotIn('the picture was not taken', out)
+        self.assertEqual(self.txs(out, 'c05')[:2], ['1', '1'])   # one shot, then a segment, both refused
+        self.assertEqual(set(self.txs(out, 'c05')[2:]), {'0'})
+        self.assertEqual(len(self.pics(out)), 3)
+        self.assertIn('(tx 0)', out)
+
+    def test_type_1_unanswered_falls_back(self):
+        out = self.run_w('touch hud_wa_tx1\ncheck\nrefuse 3\nbgroute\nbgroute\nbgroute')
+        self.assertIn('one shot not taken (no answer in 3 s', out)
+        self.assertIn('type 1 not taken (no answer in 3 s', out)
+        self.assertEqual(len(self.pics(out)), 2)
+
+    def test_type_2_refused_falls_back_to_type_1_one_shot(self):
+        out = self.run_w('check\nrefuse 6\nbgroute\nbgroute')
+        self.assertIn('v2.9.09 6WA bitmap: type 2 not taken (refused', out)
+        self.assertIn('back to type 1 for this connection', out)
+        self.assertNotIn('the picture was not taken', out)
+        self.assertEqual(self.txs(out, 'c05'), ['2', '1'])   # refused type 2, then type 1 one shot
+        self.assertIn('(tx 1, one shot)', out)
+
+    def test_type_2_unanswered_falls_back_to_type_1_one_shot(self):
+        out = self.run_w('check\nrefuse 7\nbgroute\nbgroute')
+        self.assertIn('type 2 not taken (no answer in 3 s', out)
+        self.assertEqual(self.txs(out, 'c05'), ['2', '1'])
+        self.assertIn('(tx 1, one shot)', out)
+
     def test_refused(self):
-        out = self.run_w('check\nrefuse 1' + '\nbgroute\nadds 11' * 3 + '\ncheck\nman')
+        # the first refusals are the type 2, one-shot and type 1 fallbacks; three more on type 0 give up
+        out = self.run_w('check\nrefuse 1' + '\nbgroute\nadds 11' * 7 + '\ncheck\nman')
         self.assertIn('v2.6 6WA bitmap off: 3 pictures in a row not taken: the original arrows', out)
         self.assertTrue(self.calls(out, '21d'))
         self.assertFalse([c for c in self.calls(out, '204', 0x13) if c[2] == '01'])
@@ -230,13 +335,16 @@ class V26Wa(unittest.TestCase):
             self.assertIn('WA 1', self.run_w('touch %s\ncheck' % f))
 
     def test_camera_warning(self):
+        # v2.9.02: while the warning is up no visibility call at all (the camera picture drawn once stays): the shown cell
+        # emptied only, its frame left on, the bar's restore put off until the warning is over
         out = self.run_w('check\nbgroute\nhold 1\ncheck\nheld 1\nheld 1')
         self.assertIn('WAIT 1', out)
-        self.assertEqual(self.calls(out, '204', 0x13)[-1][2], '00')
-        self.assertEqual(self.calls(out, '204', 0x10)[-1][2], '00')
-        self.assertEqual(self.calls(out, '204', 0x16)[-1][2], '01')              # the bar is the warning's
+        seg = out[out.index('HELD 1'):]
+        self.assertFalse(self.calls(seg, '204') + self.calls(seg, '20e'))
+        self.assertTrue(self.calls(seg, '220', 0x13))                             # the picture cell emptied, RemoveAll only
+        self.assertEqual(self.calls(out, '204', 0x10)[-1][2], '01')              # the frame left on
         out = self.run_w('check\nbgroute\nhold 1\ncheck\nheld 1\nhold 0\ncheck\nbgroute')
-        self.assertEqual(len(self.pics(out)), 2)
+        self.assertEqual(len(self.pics(out)), 2)                                  # the picture back after the warning
         self.assertEqual(self.calls(out, '204', 0x10)[-1][2], '01')
         self.assertEqual(self.calls(out, '204', 0x16)[-1][2], '00')
 

@@ -22,6 +22,31 @@ u32 g_waAskAt, g_waMiss, g_waKey0;
 bool g_waHud;     // v2.7: 0x13 / 0x14 answer their size: the guidance goes to the HUD
 bool g_waBarOff;  // the cluster's distance bar hidden by us
 bool g_waHidden;  // and its arrow's cells
+bool g_waFrameOffPend;  // v2.9.02: the frame to hide once a camera warning is over (no visibility call while it is up)
+bool g_waTxChecked, g_waTx0, g_waTx1, g_waTxFallback, g_waTx2Fallback, g_waSeg438, g_waOneFallback;  // v2.9.06: the whole picture in one C05 call
+                                               // as type 1, as a 6WB's picture goes (v2.9.05 in the car: type 1 taken, but
+                                               // 438-byte segments still took 1.4-1.8 s a picture, an answer waited for
+                                               // each). Switch hud_wa_seg438 keeps the segments; a first one-shot picture
+                                               // refused or unanswered falls back to 438-byte segments (still type 1) for
+                                               // this connection (waSend), without counting towards giving up.
+                                               // v2.9.05: the picture's C05 segments go as transmission type 1 (MOST High,
+                                               // as a 6WB's picture does; type 4 went unanswered in the car in v2.9.04), not on the control channel (type 0, about
+                                               // 200 bytes a call: a 448-byte segment is split there and each answer took
+                                               // ~137 ms in the car, ~2.3 s a picture). Switch hud_wa_tx0 keeps type 0; a
+                                               // first picture refused or unanswered on type 1 falls back to type 0 for
+                                               // this connection (waSend), without counting towards giving up.
+                                               // v2.9.09: type 2 first (the upstream author found it much faster on a 6WB);
+                                               // switch hud_wa_tx1 keeps type 1; a first picture refused or unanswered on
+                                               // type 2 falls back to type 1 (still one shot) for this connection.
+u32 waTx() {
+  if (!g_waTxChecked) {
+    g_waTxChecked = true;
+    g_waTx0 = readSwitch("hud_wa_tx0", 0, 0);
+    g_waTx1 = readSwitch("hud_wa_tx1", 0, 0);
+    g_waSeg438 = readSwitch("hud_wa_seg438", 0, 0);
+  }
+  return g_waTx0 || g_waTxFallback ? 0 : g_waTx1 || g_waTx2Fallback ? 1 : 2;
+}
 void waSized(u16 h, u16 w, u16 ht) {  // the DSI thread: an answer to the size question, 0 x 0 too
   if (h != kWaA && h != kWaB)
     return;
@@ -105,7 +130,20 @@ void waLeft() {
 bool waShown() {
   return g_bgWa && g_bgShown;
 }
-void waHide() {
+// heldNow: a speed camera warning is up: no visibility call at all (v2.9.02: v2.9.01 left the arrow buffers alone and the
+// camera picture still went in the car, so the picture cell's and frame's calls are suspects too, v1.7.14's finding on the lane
+// cells): the shown cell is emptied (RemoveAll only) and its frame left on, waStock runs with the next picture or the bitmap
+// off, after the warning
+void waHide(bool heldNow) {
+  if (heldNow) {
+    if (g_bgShown) {
+      u8 rm[2] = { (u8)(g_bgShown >> 8), (u8)g_bgShown };
+      tSend(g_inst, kRemoveAll, rm, 2);
+    }
+    g_bgShown = 0;
+    g_bgKey = 0;
+    return;
+  }
   if (g_bgShown) {
     tHB(g_inst, kSetVisibility, g_bgShown, 0);
     tHB(g_inst, kSetVisibility, kWaFrame, 0);
@@ -270,17 +308,17 @@ u32 waCode() {
   return e.n;
 }
 // ---- sending ----
-int waUpload(u16 cell, u32 len) {  // 1 taken, else the failing call's result (bgCall)
+int waUpload(u16 cell, u32 len, bool oneShot) {  // 1 taken, else the failing call's result (bgCall)
   u8 rm[2] = { (u8)(cell >> 8), (u8)cell };
   bgCall(kRemoveAll, rm, 2);
-  u32 segs = 0;
-  for (u32 o = 0; o < len; o += kWaSeg)
+  u32 seg = oneShot ? len : kWaSeg, segs = 0;
+  for (u32 o = 0; o < len; o += seg)
     segs++;
-  if (!len || segs > 255)
+  if (!len || segs > 255 || seg > kBmSegMax)
     return -1;
-  static u8 m[10 + kWaSeg];
-  for (u32 k = 0, o = 0; k < segs; k++, o += kWaSeg) {
-    u32 part = len - o < kWaSeg ? len - o : kWaSeg;
+  u8 *m = g_bmMsg;  // room for the whole picture in one call, as the 6WB's
+  for (u32 k = 0, o = 0; k < segs; k++, o += seg) {
+    u32 part = len - o < seg ? len - o : seg;
     m[0] = (u8)(cell >> 8), m[1] = (u8)cell, m[2] = m[3] = m[4] = 0, m[5] = (u8)kWaY;
     m[6] = 0x83, m[7] = (u8)(k + 1), m[8] = (u8)segs, m[9] = 0;
     memcpy(m + 10, g_bgPic + o, part);
@@ -295,7 +333,42 @@ bool waSend(const char *what) {
   u32 t0 = nowMs(), len = waCode();
   u16 old = g_bgShown, next = old == kWaA ? kWaB : kWaA, other = next == kWaA ? kWaB : kWaA;
   g_bgLen = len;
-  int r = waUpload(next, len);
+  u32 tx = waTx();
+  bool oneShot = tx != 0 && !g_waSeg438 && !g_waOneFallback && len <= kBmSegMax;
+  int r = waUpload(next, len, oneShot);
+  if (r <= 0 && tx == 2) {  // v2.9.09: type 2 not taken here: type 1 (still one shot) for this connection;
+    g_waTx2Fallback = true;  // not a failure towards giving up, and no retry wait
+    g_bgDirty = true;
+    if (g_log) {
+      char e[200];
+      snprintf(e, sizeof e, "CarPlayMenu: HUD: v2.9.09 6WA bitmap: type 2 not taken (%s %02x %02x), back to type 1 for this connection",
+               r < 0 ? "refused" : "no answer in 3 s", r < 0 ? g_c05ErrCode : 0, r < 0 ? g_c05ErrInfo : 0);
+      logT(e);
+    }
+    return false;
+  }
+  if (r <= 0 && oneShot) {  // v2.9.06: one shot not taken here: 438-byte segments (still type 1) for this connection;
+    g_waOneFallback = true;  // not a failure towards giving up, and no retry wait (the picture is simply sent again)
+    g_bgDirty = true;
+    if (g_log) {
+      char e[200];
+      snprintf(e, sizeof e, "CarPlayMenu: HUD: v2.9.06 6WA bitmap: one shot not taken (%s %02x %02x), back to 438-byte segments for this connection",
+               r < 0 ? "refused" : "no answer in 3 s", r < 0 ? g_c05ErrCode : 0, r < 0 ? g_c05ErrInfo : 0);
+      logT(e);
+    }
+    return false;
+  }
+  if (r <= 0 && tx == 1) {  // v2.9.05: type 1 not taken here: back to type 0 for this connection, the next picture as before;
+    g_waTxFallback = true;  // not a failure towards giving up, and no retry wait (the picture is simply sent again)
+    g_bgDirty = true;
+    if (g_log) {
+      char e[200];
+      snprintf(e, sizeof e, "CarPlayMenu: HUD: v2.9.05 6WA bitmap: type 1 not taken (%s %02x %02x), back to type 0 for this connection",
+               r < 0 ? "refused" : "no answer in 3 s", r < 0 ? g_c05ErrCode : 0, r < 0 ? g_c05ErrInfo : 0);
+      logT(e);
+    }
+    return false;
+  }
   if (r <= 0) {
     g_bgFails++;
     g_bgFailRow++;
@@ -313,16 +386,27 @@ bool waSend(const char *what) {
   g_bgFailRow = 0;
   g_bgRetryAt = 0;
   if (bgBusy()) {  // a camera warning or the BMW navigation came meanwhile: not shown, drawn again after it
-    waHide();
+    waHide(held());
     g_bgDirty = true;
     return false;
   }
   bool first = !old || g_bgDirty;
   if (first) {  // something else may have drawn since: the original arrow and texts empty, the frame's own texts and bar too
+    if (g_mlKey || g_mlBgKey) {  // v2.9.03: the warning's lanes (both cells: the navigation may have swapped the pair):
+      u8 la[2] = { (u8)(g_mlA >> 8), (u8)g_mlA }, lb[2] = { (u8)(g_mlB >> 8), (u8)g_mlB };  // emptied, and the pair put back
+      tSend(g_inst, kRemoveAll, la, 2);                                                     // as it was (shown empty, hidden
+      tSend(g_inst, kRemoveAll, lb, 2);                                                     // empty) before the picture: no
+      tHB(g_inst, kSetVisibility, g_mlA, 1);                                                // duplicate row under it, and the
+      tHB(g_inst, kSetVisibility, g_mlB, 0);                                                // background step redraws the hidden
+      g_mlShown = g_mlA;                                                                    // cell from the current guidance
+      g_mlKey = 0;
+      g_mlBgKey = 0;
+    }
     waClear();
     waNoText(0x11);
     waNoText(0x12);
     tHB(g_inst, kSetVisibility, 0x15, 0);
+    g_waFrameOffPend = false;  // v2.9.02: the frame is wanted on again
     tHB(g_inst, kSetVisibility, kWaFrame, 1);
   }
   u8 sw[4] = { (u8)(other >> 8), (u8)other, (u8)(next >> 8), (u8)next };
@@ -334,17 +418,21 @@ bool waSend(const char *what) {
   g_bgPics++;
   if ((g_bgPics <= 40 || verbose()) && g_log) {
     char m[200];
-    snprintf(m, sizeof m, "CarPlayMenu: HUD: v2.6 6WA bitmap: %s: %u bytes in %u ms", what, len, nowMs() - t0);
+    snprintf(m, sizeof m, "CarPlayMenu: HUD: v2.6 6WA bitmap: %s: %u bytes in %u ms (tx %u%s)", what, len, nowMs() - t0, tx,
+             oneShot ? ", one shot" : "");
     logT(m);
   }
   return true;
 }
 // ---- on and off ----
 void waOff(const char *why) {
-  waHide();
+  waHide(held());
   g_bgWa = false;
   g_bgOn = false;
-  tHB(g_inst, kSetVisibility, kWaFrame, 0);
+  if (held())  // v2.9.02: no visibility call while the warning is up: waCheck hides the frame after it
+    g_waFrameOffPend = true;
+  else
+    tHB(g_inst, kSetVisibility, kWaFrame, 0);
   memset(g_lastNum, 0xff, sizeof g_lastNum);
   memset(g_lastUnit, 0xff, sizeof g_lastUnit);
   measureBox();  // the arrow's cell has another size on the HUD (126 x 77) and on the cluster's display (176 x 126)
@@ -370,7 +458,11 @@ bool waCheck() {
       waOff("not a 6WA");
     return false;
   }
-  if (g_waBarOff && bgBusy()) {  // a camera warning counts down on the bar, or the BMW navigation guides: the bar is its own again
+  if (g_waFrameOffPend && !held()) {  // v2.9.02: the frame's hide, put off while the warning was up
+    g_waFrameOffPend = false;
+    tHB(g_inst, kSetVisibility, kWaFrame, 0);
+  }
+  if (g_waBarOff && !held() && (bgBusy() || !g_bgWa)) {  // v2.9.02: the bar's own again, its visibility call after the warning
     tHB(g_inst, kSetVisibility, waBar(), 1);
     g_waBarOff = false;
   }
@@ -396,7 +488,21 @@ bool waCheck() {
     bool was = g_waHud;
     g_waHud = fits;
     if (fits && want && !g_bgWa) {
-      miniLaneHide();  // v2.7: the polygons' lanes
+      if (held()) {  // v2.9.02: turned on during a warning: no visibility call; the pair as it stands
+        miniCells();
+        if (!g_mlShown)
+          g_mlShown = g_mlA;
+      } else {
+        if (!g_mlShown) {  // v2.9.01: the lane pair in use from the start, one shown (empty) and one hidden, as miniLaneHide
+          miniCells();     // leaves it: a camera warning can then put the lanes there in place, with no visibility call
+          g_mlShown = g_mlB;
+        }
+        miniLaneHide();  // v2.7: the polygons' lanes
+        g_mlShown = g_mlA;  // v2.9.01: shown and empty under the picture; waLanesHeld fills it during a camera warning
+      }
+      g_mlKey = 0;
+      g_mlBgKey = 0;  // v2.9.03: the background step fills the hidden cell again
+      g_waFrameOffPend = false;
       g_bgShown = 0;
       g_bgKey = 0;
       g_bgDirty = true;

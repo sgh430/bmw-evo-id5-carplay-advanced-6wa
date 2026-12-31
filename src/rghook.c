@@ -54,6 +54,21 @@ static int (*r_unlink)(const char *);
 #define ACK        0x40
 static int transport_fd = -1, logfd = -2, ctl_sess = -1, inited, injected;
 static u32 delta, last_out_seq, last_in_seq;
+/* v2.9.01: guidance already running on the phone when CarPlay connects may never arrive: some apps answer the first
+   StartRouteGuidanceUpdates with nothing, and Kakao/Naver send "guiding, at maneuver n" without ever sending maneuver n
+   itself. rg_retry_step (the watcher thread, every 300 ms) asks once more in each case; see there. */
+static u32 rg_req_ms, rg_got, rg_retry_done, rg_restart_done, rg_missing_since;
+/* v2.9.12: a route that was active and ends within 30 s of the link's first guidance message, then stays ended
+   (KakaoNavi started before CarPlay: the app guides on the CarPlay screen but sends nothing more). The updates
+   are asked for again 5 s after the end, once more 60 s later, at most twice a connection. v2.9.15: Start only,
+   never Stop (0x5203): Kakao/Naver flicker route_state 1/0/3 normally just after connecting, and a Stop sent in
+   that flicker is taken as a real end the app never resends from (Wide View 1.1.42; seen in this car 2026-12-29,
+   guidance came back only when the app was restarted on the phone). */
+static u32 rg_first_ms, rg_had_route, rg_end_ms, rg_ereask;
+static void rg_retry_reset(void) {
+  rg_req_ms = rg_got = rg_retry_done = rg_restart_done = rg_missing_since = 0;
+  rg_first_ms = rg_had_route = rg_end_ms = rg_ereask = 0;
+}
 static volatile int lock_word;
 /* Sleeps instead of spinning: mm-ipod's threads have different fixed priorities, and a higher one looping on sched_yield() never let
    the holder (the reader thread, writing StartRouteGuidanceUpdates under the lock) run again: mm-ipod at 100% CPU, link stalled. */
@@ -193,6 +208,7 @@ static void usb_watch_step(void) {
   snprintf(m, sizeof m, "usb: asked by the menu: usb.sh %s started (pid %d)\n", act, pid);
   log_text(m);
 }
+static void rg_retry_step(void);
 static void *restart_watch(void *a) {
   (void)a;
   rg_lower_priority(10);
@@ -202,6 +218,7 @@ static void *restart_watch(void *a) {
   for (;;) {
     sl(300000);
     usb_watch_step();  // v1.4
+    rg_retry_step();   // v2.9.01
   }
   return 0;
 }
@@ -1142,9 +1159,24 @@ static void kick(void) {
   rgh_kick();
 #endif
 }
+/* v2.9.12: note each 0x5201's route state for the early-end restart (called under st_lock). */
+static void rg_early_note(u32 rs) {
+  u32 now = rg_now_ms();
+  if (!now)
+    return;
+  if (!rg_first_ms)
+    rg_first_ms = now | 1;
+  if (rs == 1)
+    rg_had_route = 1, rg_end_ms = 0; /* guiding again: any pending restart is off */
+  else if (rs == 0 && rg_had_route && !rg_end_ms && !rg_ereask && now - rg_first_ms < 30000)
+    rg_end_ms = now | 1; /* ended soon after the connection: rg_retry_step restarts the updates */
+}
 static void on_rg(u32 mid, const u8 *p, u32 n) {
+  rg_got = 1; /* v2.9.01: the phone answered the guidance request */
   st_lock();
   on_rg_locked(mid, p, n);
+  if (mid == 0x5201)
+    rg_early_note(st.route_state);
   st_unlock();
   kick();
 }
@@ -1637,17 +1669,20 @@ static void fix_packet(u8 *pk, u32 n) {
   if (n > 9)
     pk[n - 1] = checksum(pk + 9, n - 10);
 }
-static void inject_start(void) {
+/* one injected control message (0x5200 start / 0x5203 stop, v2.9.01), taking the next link sequence number like the first */
+static void inject_msg(u32 mid) {
   u8 m[64], pk[80];
   u32 k = 6;
   k += tlv16(m + k, 0, RG_COMP_ID);
-  k += tlv(m + k, 1, 0, 0);
-  k += tlv(m + k, 2, 0, 0);
-  k += tlv(m + k, 3, 0, 0); /* component, request SourceName, SourceSupportsRouteGuidance, SupportsExitInfo */
+  if (mid == 0x5200) {
+    k += tlv(m + k, 1, 0, 0);
+    k += tlv(m + k, 2, 0, 0);
+    k += tlv(m + k, 3, 0, 0); /* component, request SourceName, SourceSupportsRouteGuidance, SupportsExitInfo */
+  }
   m[0] = 0x40;
   m[1] = 0x40;
   wbe16(m + 2, k);
-  wbe16(m + 4, 0x5200);
+  wbe16(m + 4, mid);
   pk[0] = 0xff;
   pk[1] = 0x5a;
   pk[4] = ACK;
@@ -1660,9 +1695,15 @@ static void inject_start(void) {
   last_out_seq = (last_out_seq + 1) & 0xff;
   delta = (delta + 1) & 0xff;
   injected = 1;
+  if (mid == 0x5200)
+    rg_req_ms = rg_now_ms();
   char b[96];
-  snprintf(b, sizeof b, "inject StartRouteGuidanceUpdates seq=%u (delta now %u)\n", last_out_seq, delta);
+  snprintf(b, sizeof b, "inject %s seq=%u (delta now %u)\n",
+           mid == 0x5200 ? "StartRouteGuidanceUpdates" : "StopRouteGuidanceUpdates", last_out_seq, delta);
   log_text(b);
+}
+static void inject_start(void) {
+  inject_msg(0x5200);
 }
 
 static void log_mid(const char *dir, u32 mid, u32 ml, const u8 *msg);
@@ -1731,6 +1772,7 @@ long write(int fd, const void *pv, size_t n) {
         if (pk[4] & SYN) {
           delta = 0;
           injected = 0;
+          rg_retry_reset();
           ident_ok = auth_ok = 0;
         } else {
           pk[5] = (u8)(pk[5] + delta);
@@ -1750,6 +1792,7 @@ long write(int fd, const void *pv, size_t n) {
       if (pk[4] & SYN) {
         delta = 0;
         injected = 0;
+        rg_retry_reset();
         ctl_sess = -1;
         ident_ok = auth_ok = 0;
         for (u32 q = 9 + 10; q + 3 <= ln - 1; q += 3)
@@ -1810,6 +1853,59 @@ long write(int fd, const void *pv, size_t n) {
   }
   unlock();
   return r <= 0 ? r : (long)n;
+}
+
+/* v2.9.01: guidance that was already running on the phone when CarPlay connected (the watcher thread, every 300 ms).
+   Two cases, each asked once a connection, only between driver packets (never in the middle of one: out_left/out_hold):
+   - no route-guidance message at all 10 s after StartRouteGuidanceUpdates: ask again (the first request can be lost
+     while the session settles, and an app already guiding may not answer it);
+   - guidance is running but the current maneuver itself never arrived for 10 s (Kakao/Naver send the state and the
+     maneuver's index, not the maneuver): ask again (Start only since v2.9.15, never Stop: see rg_ereask above),
+     so the app sends its maneuver list from the beginning. */
+static void rg_retry_step(void) {
+  if (!injected || transport_fd < 0 || ctl_sess < 0)
+    return;
+  u32 now = rg_now_ms();
+  if (!now)
+    return;
+  int ask = 0, restart = 0, early = 0;
+  st_lock();
+  int missing = st.has_cur && st.route_state == 1 && !man_get(st.cur_idx)->used;
+  u32 rs = st.route_state;
+  st_unlock();
+  if (rg_ereask < 2 && rg_end_ms && rs != 1 && now - rg_end_ms >= (rg_ereask ? 60000u : 5000u))
+    early = 1; /* v2.9.12: the route ended soon after the connection and none since */
+  if (missing) {
+    if (!rg_missing_since)
+      rg_missing_since = now;
+  } else
+    rg_missing_since = 0;
+  if (!rg_got && !rg_retry_done && rg_req_ms && now - rg_req_ms >= 10000)
+    ask = 1;
+  else if (missing && !rg_restart_done && rg_missing_since && now - rg_missing_since >= 10000)
+    restart = 1;
+  if (!ask && !restart && !early)
+    return;
+  lock();
+  if (!out_left && !out_hold_len) { /* a safe point; otherwise the next 300 ms step tries again */
+    if (early) {
+      rg_ereask++;
+      log_text(rg_ereask == 1 ? "rghook: v2.9.15 route ended soon after the connection and none since: asking again (start only)\n"
+                              : "rghook: v2.9.15 still no route a minute on: asking once more (start only)\n");
+      inject_start();
+      rg_end_ms = rg_ereask < 2 ? (now | 1) : 0;
+    } else if (ask) {
+      rg_retry_done = 1;
+      log_text("rghook: v2.9.01 no route guidance 10 s after the request: asking again (once)\n");
+      inject_start();
+    } else {
+      rg_restart_done = 1;
+      rg_missing_since = 0;
+      log_text("rghook: v2.9.15 guiding but the current maneuver never arrived: asking again, start only (once)\n");
+      inject_start();
+    }
+  }
+  unlock();
 }
 
 /* Incoming bytes go to the driver in the same read() (its BT transport waits for the device's "data available" notification:
