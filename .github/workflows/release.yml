@@ -1,0 +1,47 @@
+# Manual release: build, package CPA_own_v<version>.zip, create the GitHub release.
+# Run from Actions -> Release -> Run workflow. Version defaults to the VERSION file.
+# Release notes come from the version's section in CHANGELOG.md / CHANGELOG.en.md,
+# so write those sections before running this.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version (blank = VERSION file, e.g. 3.0.01)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zsh clang lld binutils
+
+      - name: Build and package
+        id: pkg
+        run: |
+          VER="${{ inputs.version }}"
+          if [ -z "$VER" ]; then VER="$(cat VERSION)"; fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          python3 tools/release.py "$VER" --tests skip
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER="${{ steps.pkg.outputs.version }}"
+          gh release create "v$VER" "out/release/CPA_own_v$VER.zip" \
+            --title "v$VER" \
+            --notes-file "out/release/v$VER-notes.md" \
+            --latest
