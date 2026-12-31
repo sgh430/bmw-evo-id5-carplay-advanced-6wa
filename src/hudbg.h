@@ -628,7 +628,7 @@ int bgCall(u16 fkt, const u8 *d, u32 n, u32 waitMs) {
   volatile u32 *ack = pic ? &g_c05Ack : &g_bmAck, *err = pic ? &g_c05Err : &g_bmErr;
   u32 a0 = *ack, e0 = *err, t0 = nowMs();
   noteSent(fkt, d, n);
-  if (!send(host, kFBlock, g_bgWa ? g_inst : (u8)2, fkt, kOpStartResultAck, d, n, pic && !g_bgWa ? 1 : g_tx))
+  if (!send(host, kFBlock, g_bgWa ? g_inst : (u8)2, fkt, kOpStartResultAck, d, n, pic ? (g_bgWa ? waTx() : 1) : g_tx))
     return 0;
   while (nowMs() - t0 < waitMs) {
     if (*ack != a0)
@@ -669,7 +669,7 @@ void bgPolyOff() {
 // plan); the next picture empties its cell before it goes in anyway (bgSend)
 void bgHide(bool frame) {
   if (g_bgWa) {
-    waHide();
+    waHide(held());
     return;
   }
   if (g_xHalves) {  // v2.4: the extended layout's two parts and its number
@@ -1396,8 +1396,8 @@ void bgRoute(const Guide &g) {
   bool big = h != g_bgKey || g_bgDirty;
   if (!big && nk == g_xNumKey)
     return;
-  if (g_bgWa && !g_bgDirty && !arrive && h0 == g_waKey0 && g_bgSentMs && nowMs() - g_bgSentMs < 900)
-    return;  // v2.6: a 6WA: only the distance changed: at most a picture a second
+  if (g_bgWa && !g_bgDirty && !arrive && h0 == g_waKey0 && g_bgSentMs && nowMs() - g_bgSentMs < 700)
+    return;  // v2.9.07: a 6WA: only the distance changed: at most a picture every 700 ms (one shot takes ~0.45 s)
   // a change of the far screen's numbers alone (time, remaining distance) waits 0.5 s after the last picture (v2.2; was 5 s)
   static u32 farKey;
   u32 fk = bgMix(bgMix(bgMix(bgMix(g.type, (u32)g.angle), st), g.nl), dep);
