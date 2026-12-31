@@ -22,6 +22,96 @@ Base: ghackt / st1ng **nbtevo-carplay-advanced 1.5.0**, with up to **1.5.6** in 
 
 The maker's test car: BMW F33 LCI, iDrive 6, 6WB cluster + windscreen HUD, Korea, Naver Map. Other cars are fixed from what their owners report.
 
+## v2.9.18 (2026-12-31)
+
+- **Bitmap return after a speed camera warning waits 2 s again instead of 1 s** for the factory texts to go quiet (`g_quietMs` default). At v2.9.17's 1 s the factory navigation's late warning clean-up sometimes turned the text cell off after the return: the street name vanished briefly during guidance, and the current-location text did not come back on the no-route compass. The `hud_bar_quiet` switch (1-30 s) is unchanged.
+
+## v2.9.17 (2026-12-30)
+
+- **Bitmap return after a speed camera warning now waits 1 s instead of 2 s** for the factory texts to go quiet (`g_quietMs` default). The `hud_bar_quiet` switch (1-30 s) is unchanged. (v2.9.16 was a stopped-hold trial that was dropped, so this release is v2.9.17 to avoid confusion.)
+- **The README now documents the HUD-only 6WA implementation and summarises the fork changes from v2.9.01 on.** The repository was also renamed to `bmw-evo-id6-carplay-advanced-6wa`.
+
+## v2.9.15 (2026-12-29)
+
+- **The pre-started guidance re-asks no longer send Stop, only Start.** KakaoNavi and Naver Map flicker route_state normally just after connecting, and a Stop sent in that flicker is taken as a real end the app never resends from, leaving guidance gone (the pattern Wide View 1.1.42 found; reproduced in this car 2026-12-29). Both re-asks (route ended soon after the connection, current maneuver missing) keep their timing and counts and send Start only. Lane flicker is untouched.
+
+## v2.9.14 (2026-12-29)
+
+- **A speed-camera warning that begins while the bitmap goes in no longer loses its camera picture or speed limit to our own drawing.** The worker checked for a warning once a tick; a warning starting during the picture's upload let the rest of that tick (the street text, the panel and buffer visibility) land inside it, over the factory's display. The warning is now looked for again after the bitmap and before the texts: while it holds, the bitmap is hidden, the lanes alone are drawn and the tick ends. A 6WB with copies to its HUD is excluded, so its cluster keeps drawing.
+
+## v2.9.13 (2026-12-29)
+
+- **Lanes from a guidance that ended just before a speed-camera warning can no longer show during it.** The end-of-guidance clear waits a gap; a warning starting in that gap deferred the clear to the warning's end, and the last lanes left in the hidden lane cell could be swapped in by the BMW navigation with no guidance at all. While a warning holds and no guidance is active, remaining lane keys now empty both lane cells once (RemoveAll only, still no visibility call). The next guidance draws its lanes from the navigation's data as usual.
+
+## v2.9.12 (2026-12-29)
+
+- **Guidance started on the phone before CarPlay connected (KakaoNavi) no longer leaves the HUD on the no-route picture.** The route arrives for a few seconds, ends, and nothing more comes (the pattern Wide View 1.1.37 fixed). If the route ends within 30 s of the connection and none has come 5 s on, the route-guidance updates are stopped and started again, once more 60 s later if still none (at most twice a connection). A route that comes back cancels it.
+
+## v2.9.11 (2026-12-29)
+
+- **Lanes the navigation had stopped sending no longer stay on show during a speed-camera warning.** The HUD-side lane cache had no expiry. It is gone: only the current lanes are drawn, and none empties both the shown and the hidden lane cell (RemoveAll only while a warning holds, still no visibility call). rghook's own hold already bridges a brief loss, with its expiry rules.
+
+## v2.9.10 (2026-12-28)
+
+- **Bitmap return after a speed camera warning now waits 2 s instead of 3 s** for the factory texts to go quiet (`g_quietMs` default). The `hud_bar_quiet` switch (1-30 s) is unchanged.
+
+## v2.9.09 (2026-12-28)
+
+A fork build trying picture transfer speed on a HUD-only 6WA (the upstream author found type 2 much faster on a 6WB).
+
+- **The picture goes as transmission type 2 in one call first.** If refused or unanswered it falls back to type 1 (still one shot) for this connection, with one log line; then 438-byte segments, then type 0, as before. Switch `hud_wa_tx1` keeps type 1 from the start.
+
+## v2.9.08 (2026-12-28)
+
+A fork build for a 6WA with a HUD only.
+
+- **The lane guidance is back during a speed-camera warning after a long stretch without a route.** The no-route clear had dropped the lane pair's record and nothing restored it, so the background lane drawing stayed stopped. The background step now puts the pair back while no warning holds, with one summary log line per restore.
+
+## v2.9.07 (2026-12-27)
+
+A fork build for a 6WA with a HUD only.
+
+- **The distance-only picture interval goes from 900 ms to 700 ms.** One shot takes about 0.45 s in the car, so 700 ms keeps a margin.
+- **The left distance bar no longer stays at 0 in the polygon guidance.** The fork's v2.3.02 bar show/hide is back (shown within 500 m, hidden at 0, on arrival and at the route's end; the warning's own bar is left alone while a speed-camera warning holds the HUD).
+
+## v2.9.06 (2026-12-27)
+
+A fork build trying a faster picture transfer on a 6WA with a HUD only (in the car with v2.9.05, type 1 was taken, but waiting for each segment's answer still took 1.4-1.8 s a picture).
+
+- **The whole picture goes in one call**, as a 6WB picture does: type 1 (MOST High), one answer waited for. If refused or unanswered, that connection falls back to the segments (438 bytes, still type 1) by itself, with a line in the log. The switch file `hud_wa_seg438` keeps the segments from the start.
+
+## v2.9.05 (2026-12-27)
+
+A fork build trying a faster picture transfer on a 6WA with a HUD only (in the car with v2.9.04, type 4 went unanswered and the old way came back by itself).
+
+- **The picture segments go as transmission type 1 (MOST High)**, the road a 6WB picture takes. Segment size and the wait for each answer are unchanged; if refused or unanswered, that connection falls back to the old way (type 0) by itself, with a line in the log. The switch file `hud_wa_tx0` keeps the old way from the start.
+
+## v2.9.04 (2026-12-27)
+
+A fork build making the colour picture guidance change sooner on a 6WA with a HUD only.
+
+- **The picture goes by a faster road.** Its segments went on the slow control channel, about 2.3 s a picture. They now go as transmission type 4, as the MINI side sends a 6WA's (segment size and the wait for each answer unchanged). If the car refuses type 4 or does not answer it, that connection falls back to the old way by itself, with a line in the log. The switch file `hud_wa_tx0` keeps the old way from the start.
+
+## v2.9.03 (2026-12-27)
+
+A fork build fixing the lanes during a speed-camera warning on a 6WA with a HUD only (in the car with v2.9.02 the camera picture stayed, the lanes did not come).
+
+- **The lanes are kept drawn under the colour picture.** While the bitmap guidance is on, the lane row is kept up to date in its own cell in the background (the polygons are not), so when a speed-camera warning pushes the picture aside the lanes are already there, even if the guidance has stopped sending them by then. Nothing extra shows while the picture is up, and still no call switches a HUD cell on or off while the warning is up, so the camera picture stays.
+
+## v2.9.02 (2026-12-26)
+
+A fork build fixing v2.9.01's speed-camera warning change, which did not take in the car.
+
+- **The lanes show during a speed-camera warning.** The built-in navigation's first burst of drawing no longer blocks them.
+- **The camera picture is left alone.** While the warning is up, no call switches a HUD cell on or off at all.
+
+## v2.9.01 (2026-12-26)
+
+A fork build on upstream v2.9 with two fixes (found on sgh430's 6WA with a HUD only).
+
+- **The HUD no longer goes blank for a speed-camera warning.** With the 6WA colour picture chosen, while the built-in navigation's warning is up the lanes stay where the picture was (the distance already showed), and the camera picture is left alone.
+- **Guidance already running on the phone shows on the HUD.** If it was started before connecting and nothing arrives within 10 s, it is asked for once more (Kakao Navi, Naver Map).
+
 ## v2.9 (2026-12-26)
 
 The controller's touchpad works in CarPlay, CarPlay Home opens more surely, and Setup is easier to read. The guidance screens are v2.7's.

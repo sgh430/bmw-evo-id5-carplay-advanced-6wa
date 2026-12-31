@@ -174,11 +174,15 @@ python3 src/texts.py $OUT/CarPlayMenu_ALL_Texts.zip
 # v2.2: the menu row's gear (src/menu_icon.png, drawn by tools/menu_icon.py): image 56001 of the plugin's image database (manifest ImageDBFile);
 # the same picture under both names a database may look it up by, fixed times in the zip so the build is repeatable
 # v2.4: 56002, the house of "CarPlay Home" (src/menu_icon_home.png)
-python3 - $OUT/CarPlayMenu_ALL_Images.zip src/menu_icon.png src/menu_icon_home.png <<'IMGZIP'
-import sys, zipfile
+# v2.9.01 (this fork): the icons embedded, so the build also works where the PNGs could not be pushed (UTF-8-only connector);
+# the same bytes as src/menu_icon.png and src/menu_icon_home.png (tools/menu_icon.py)
+python3 - $OUT/CarPlayMenu_ALL_Images.zip <<'IMGZIP'
+import base64, sys, zipfile
+icons = [base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAD8AAAA2CAYAAABwUEEXAAAABmJLR0QA/wD/AP+gvaeTAAAD0ElEQVRoge2aO2gUURSGzzWKheADQkxhQC3EB4iaFILPQtCIaKOVonY+Ok2nFoIPxEYrEY2CmEqsRHwVgoVa+EIbRW1MChEs4gODxuxnc1aOlzuzMzu7M0ucH5a9M+f1352de86cOyIlSpQoUaLEuIbLMxgwX0Q2R8RFRG44597kySk3AO+Jx/uiOTYFwKwaE69iVl6cJuQVSESWmfFpEekxn9MReuMDwFFzdVd7sjVGdrQ4lk0A0Abc08lVgGmefJqeB7gLtBXHNgUAB0yNkE0C9gOD5sq+i9B9Z3QGgX3ApAjdqUCumSpEwgE3lfAToA/oUlk38CqwoJ2I8HUioPsS6FZ5l/p/orKbhf4AwPYA4QrwGBgx534C/cDyGv6WA5eAX8Z2RP1VArG25zfbf4lOAYaUxBgwGiAHcBuYk9L3HLULYVTjofGnNG+W0QSPGUIXgHZgD3BfyY0Bh+r9a+otddj4uq/+2zVeFccaP7t4YrOBHxp8GOjw5J3A7AbG6vTOdWhclEdDYiUldM388gdT2k4E1gIHgVPAAT1Old7UvoprqSdRD4Dp3uKzJoXtbrNO+BgCdqbwZQujCjC97kmlCOqAWybwCLC1hs0E4HLEpH30A7FlN7DVyya3ckt7wGRgwAQfA/pi9E8Z3V+6YK0HFut3v5ctTsb46jOrPcpjctMmG0HCAce9q7YuoLcI+K3yr8DKCH+rVI7qLwzorPPiHS+60DlryGwJyM8beew9DewyuucC8i1GfiYr90Y/0r4OnNug3x9FZKCG/VUR+eTZWbw140qdHP+iEZO3q+xnK9D0VW1OPHPOxRJW+VM97AqkP+t/RibWTbjyzb7/rH+yOmvE5IfNuN0KnHNjIjKkhz0JUlibdnZERAbV3sL6/5KJdROu/PzAubv63SkitYqYnSIy07OzmGfGha7ySVPdQi/VrYrwtxr4pnqjwIKATvGpro4ixzYqRrWo6dUip1erP1vkRD6pFVrkZChv+0mGiy1b3mZ8sNnl9fMsPgA7UvjK/GAzMa2Bc24YuC4i2/RUt4g8SGh7BRgQkRVq16FFzXMReRhY3ePQbcbXnXPDMbqNw3/dzJDkbazDGdtYR1qujSXpGph36mhgztXNixCKb2BK81rXl1u+dS21Ny2W6aaDj7SbFkulFTctJNl21T5NY1Uk2a76AOxt6e2qpNCNyuo93DIblbnsz2v+flw9FJElnspS86DyKGW+rxupi5wMeG7GG4Hv5rjXjF/kyCkftOJrKbmi1V5IyvNvLyKyqdaraDnzKVGiRIkSJcYz/gDUbwEY49XhzwAAAABJRU5ErkJggg=='),
+         base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAD8AAAA2CAYAAABwUEEXAAAABmJLR0QA/wD/AP+gvaeTAAACY0lEQVRoge2YP2gUQRTGvxfliH+iBImoha2C2KVSbAKCFh7YCdZp7KwsjVZWYpPWwiIGBAstBEGNiIXYCXKkFEHloqIxmLOIP5s5mCybcDs7u3sm82v2z7197/tu583OrpRIJBKJRCKRiAcwDbwBppvWUivADOuZaVpT5QAjwCz5zAIjTWusBKAFzHtm/wB33LbPPNBqWmtUgD3AE8/kCnDO/TYFLHu/PQPGmtYcBWAceO2Z+w6cysRMAl0v5i0w0ZzqCABHgHeeqU/AyQ1ijwMfvNgOcLR+1REIMVPkzxpaygzjQdpkaIkxgW02QQ4twEVg1RP9EBgNzNUC7mcejZfiq44AcAVY88SWXrQABtz2cv4FrsZTHQHgGuu59T/lDxVV252pYmSVEZPtSYCXFdd8kakXPKeUEZGdjfvMVVx3Lqdm8HK48LABxiU9ldR/9PwIKRyBr247Jel5yHI4pGfuSeovOj5KOhuQIwbnXX1JmpR0t2iCEPO4bUfSaUmLATlisOjqdzK6qgMYA9r9PnPHTfS8X78d0vc7i15gZr8kPSp6XVWU0VPYfCjAGUmHBgj9YmavapBUj3ngQpG7A7TN7HG1qsImvBCOVRwfRG3D3uOGpPc5509Iul6nkCbML5jZQvYksFS3+a35nXxAkvntSjK/XUnmtytWNoF7m1p2hyuSujlh+yUdcPufJa3mxOySdNjtf5P0MyfmoKS9bn+fe6kJJob5UUm/Y+QqUlbSbjPrlUlSeoVnZj3gpqTLm7TRDnfX1iQtbfDhwSRNuNiui82jJ+lBWeOJRCKRSCQSW5Z/c2jzEwLwiuAAAAAASUVORK5CYII=')]
 with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_STORED) as z:
-    for k, f in enumerate(sys.argv[2:]):
+    for k, png in enumerate(icons):
         for name in ('%d.png' % (56001 + k), '%d' % (56001 + k)):
-            z.writestr(zipfile.ZipInfo(name, (2026, 12, 24, 0, 0, 0)), open(f, 'rb').read())
+            z.writestr(zipfile.ZipInfo(name, (2026, 12, 24, 0, 0, 0)), png)
 IMGZIP
 ls -l $OUT

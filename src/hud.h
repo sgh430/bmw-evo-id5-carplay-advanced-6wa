@@ -598,10 +598,10 @@ inline bool barHold() {
 }
 // v0.8: after the bar's 0 the BMW navigation goes on writing the HUD's texts for a few seconds (v0.7 log: 4-6 s), and the HUD
 // showed nothing of what we drew right after the 0. Once its texts have been quiet for g_quietMs (switch hud_bar_quiet 1..30 s,
-// default 3 s; at most g_quietMaxMs after the 0, hud_bar_quiet_max 5..120 s, default 20 s) the whole picture is drawn once more.
+// default 2 s since fork v2.9.18 (1 s in v2.9.17, 2 s in v2.9.10-v2.9.15); at most g_quietMaxMs after the 0, hud_bar_quiet_max 5..120 s, default 20 s) the whole picture is drawn once more.
 // Its texts: answers to 0x210 that come to us on a terminal without a call of ours waiting (g_txtPend: our 0x210 calls per terminal).
 volatile u32 g_panelFixAt;  // v0.9: the HUD's panel hidden and shown again after a warning (v1.2: always; hud_panel_fix removed)
-volatile u32 g_quietMs = 3000, g_quietMaxMs = 20000, g_navTextMs, g_quietFrom;
+volatile u32 g_quietMs = 2000, g_quietMaxMs = 20000, g_navTextMs, g_quietFrom;
 volatile int g_txtPend[2];
 // v1.0: (1) after the bar's 0 nothing of ours is drawn until the navigation's texts have been quiet for g_quietMs (at most
 // g_quietMaxMs): the "tail" (g_tailFrom: when the 0 came). v0.8/v0.9 drew at once and the HUD mixed both. During the hold and the
@@ -1636,6 +1636,7 @@ bool carMini() {  // a MINI, with or without a HUD
 u32 g_fitW, g_fitH;  // the picture buffer's size as fitBox saw it (0: no answer)
 bool g_mbShown;  // miniBar: the bar shown
 bool g_mbRange;  // v2.7: and its range set
+u32 g_mbHideMs;  // v2.9.07: the last miniBar hide sent (resent at most every 2 s while it stays hidden)
 int g_mbVal;
 bool miniHud() {
   return g_car == kCarMini && (!g_fitW || (g_fitW == 120 && g_fitH == 72));
@@ -1878,7 +1879,7 @@ void chooseBox() {
       g_againMs = bag * 1000;
     logf1("CarPlayMenu: HUD: v1.1: during the camera warning only the HUD (copies) yields, the cluster goes on; after the 0 drawn when the BMW texts are quiet or the car went %u m (hud_tail_move); once more %u s later (hud_bar_again)",
           g_tailMoveM, g_againMs / 1000);
-    logf1("CarPlayMenu: HUD: personal build v2.9 (bugfinderx up to 1.6.4 checked, parts of 1.6.3 in + speed camera warning first: hold up to %u s, a new maneuver waits %u s for the bar, end reason in the log)",
+    logf1("CarPlayMenu: HUD: personal build v2.9.18 (bugfinderx up to 1.6.4 checked, parts of 1.6.3 in + speed camera warning first: hold up to %u s, a new maneuver waits %u s for the bar, end reason in the log)",
           g_barHoldMs / 1000, g_barTurnMs / 1000);
     logf1("CarPlayMenu: HUD: log: time in front, terminal on each call and answer, copies logged; detailed lines always, up to %u", g_dbgMax);
   }
@@ -4605,6 +4606,7 @@ void laneCellDraw(const Guide &g) {
 // the MINI HUD's lane cells (shinjy0720's build: the F54's set-up, frame item pictures 9 / 10, 184 x 17); hud_mini_lanes "<A> <B>"
 // other handles
 u16 g_mlA = 9, g_mlB = 10, g_mlShown;
+extern u32 g_mlBgKey;  // v2.9.03 (below): what the hidden lane cell holds
 bool g_mlRead;
 void miniCells() {
   if (g_mlRead)
@@ -4625,6 +4627,7 @@ void miniLaneHide() {
   callHB(kSetVisibility, g_mlA, waCar());  // v2.7: a 6WA's stay as a pair in use, one shown (empty) and one hidden: the BMW
   callHB(kSetVisibility, g_mlB, 0);        // navigation may only swap them
   g_mlShown = 0;
+  g_mlBgKey = 0;  // v2.9.03: both cells emptied above
 }
 // the other lane cell drawn and shown, then the one shown before hidden and emptied (as laneCellDraw); while a speed camera warning
 // holds the HUD, nothing (the warning's end draws everything again)
@@ -4655,23 +4658,99 @@ u32 miniLaneKey(const Guide &g, u32 nl) {
   }
   return h * 33 + (u32)(g.angle + 2000) + g.side;
 }
-// v2.7: a 6WA's HUD while a speed camera warning holds the drawing (worker): the arrow and the texts wait, the lanes change in the
-// cell shown (as the 6WB HUD's since v1.7.14: no visibility call, no swap); with none shown they wait too
-void waLanesHeld(const Guide &g) {
-  u32 nl = g.nl > 8 ? 8 : g.nl, key = miniLaneKey(g, nl);
-  if (!g_mlShown || key == g_mlKey)
-    return;
-  g_mlKey = key;
-  callH(kRemoveAll, g_mlShown);
+// v2.9.03 (this fork): with the bitmap on, the lane cell is kept drawn in the background, as the fork's v2.3.05 kept the
+// polygons and lanes drawing under its bitmap: the current lanes are put in the pair's hidden cell (change only, so normally
+// nothing is sent; the shown cell stays empty under the picture, no duplicate row). A camera warning then only has to fill
+// the shown cell in place (waLanesHeld); if the BMW navigation swaps the pair meanwhile, the hidden cell already holds the
+// same lanes. No visibility call goes while the warning is up (v2.9.02: the camera picture stays). The polygon drawing is
+// not kept up. v2.9.11: no HUD-side lane cache any more. It had no expiry, so lanes the navigation had stopped sending
+// stayed on show through later warnings (the car, 2026-12-29); rghook's own hold already bridges a brief loss with its
+// expiry rules, so only the current lanes are drawn and none clears both cells.
+u32 g_mlBgKey;  // what the hidden lane cell holds (the background lanes); 0 = empty
+bool waLaneCellIn(u16 cell, const Guide &g, u32 &keyAt) {  // in place, change only; true if drawn
+  u32 nl = g.nl > 8 ? 8 : g.nl, key = nl ? miniLaneKey(g, nl) : 0;  // v2.9.11: no lanes = the empty key, so both cells clear
+  if (!cell || key == keyAt)
+    return false;
+  keyAt = key;
+  callH(kRemoveAll, cell);
   if (nl) {
     g_lcSq = true;
-    lcHud(g_inst, g_mlShown, g, nl, g.side == 1);
+    lcHud(g_inst, cell, g, nl, g.side == 1);
     g_lcSq = false;
   }
-  static u32 said;
-  if (said < 20 && g_log) {
-    said++;
-    logf1("CarPlayMenu: HUD: v2.7 6WA HUD: %u lanes during a speed camera warning, in the lane cell shown", nl);
+  return nl != 0;
+}
+// v2.7: a 6WA's HUD while a speed camera warning holds the drawing (worker): the arrow and the texts wait, the lanes change in the
+// cell shown (as the 6WB HUD's since v1.7.14: no visibility call, no swap); with none shown they wait too. v2.9.03: with the
+// bitmap the hidden cell is kept the same (a swap by the BMW navigation then shows them too). v2.9.11: the current lanes
+// only; none empties both cells in place (RemoveAll only, still no visibility call while the warning is up)
+void waLanesHeld(const Guide &g) {
+  if (!g_mlShown)
+    return;
+  bool drew = waLaneCellIn(g_mlShown, g, g_mlKey);
+  if (g_bgWa)
+    waLaneCellIn(g_mlShown == g_mlA ? g_mlB : g_mlA, g, g_mlBgKey);
+  if (drew) {
+    static u32 saidWarn = ~0u;  // v2.9.02: once a warning, without debug_log too: the yield path was taken
+    if (saidWarn != g_barSince) {
+      saidWarn = g_barSince;
+      logf1("CarPlayMenu: HUD: v2.9.03 6WA HUD: %u lanes drawn in their cell during the speed camera warning", g.nl > 8 ? 8 : g.nl);
+    }
+  }
+}
+// v2.9.02: the worker's lane step while a warning holds, from both its branches (the BMW navigation drawing, waitAll): guidance
+// active is enough, not g_onScreen (the navigation's first burst clears that one, so the lanes never came, the car's v2.9.01 test).
+// v2.9.03: with the bitmap a hold counts too (the fork's active || hold), so the lanes rghook holds show (and clear) too.
+// v2.9.13: guidance ended just before the warning (its clear still waiting out the gap, now deferred by the warning): the
+// lane cells still hold the last lanes, and a swap by the BMW navigation would show them with no guidance at all. Empty
+// both cells once (RemoveAll only, still no visibility call); the keys going to 0 make it once, and the next guidance
+// draws its lanes from the navigation's data as usual.
+void waHeldStep() {
+  Guide hg;
+  if (!g_enabled || !readGuide(hg))
+    return;
+  if (g_bgWa ? (hg.active || hg.hold) : (waPoly() && hg.active))
+    waLanesHeld(hg);
+  else if ((g_bgWa || waPoly()) && (g_mlKey || g_mlBgKey)) {
+    miniCells();
+    callH(kRemoveAll, g_mlA);
+    callH(kRemoveAll, g_mlB);
+    g_mlKey = g_mlBgKey = 0;
+    if (g_log)
+      logT("CarPlayMenu: HUD: v2.9.13 6WA HUD: no guidance during the speed camera warning: stale lanes cleared");
+  }
+}
+// v2.9.03: the worker's background lane step while no warning holds: keep the hidden cell drawn under the bitmap with the
+// current lanes (change only). Nothing while the BMW navigation is drawing (its cells are its own then) or a warning is up.
+void waLaneBgStep() {
+  if (!g_enabled || held() || !(g_bgWa || waPoly()))
+    return;
+  Guide g;
+  if (!readGuide(g) || !(g.active || g.hold))
+    return;
+  if (!g_bgWa || (g_navMs && nowMs() - g_navMs < 5000))
+    return;
+  if (!g_mlShown) {  // v2.9.08: the no-route clear (miniLaneHide) left the pair's record at 0 while the bitmap stayed on:
+    miniCells();     // the cells are already A shown-empty / B hidden, only the record is wrong, and nothing restored it
+    callHB(kSetVisibility, g_mlA, 1);  // (the picture's return skips its restore while both lane keys are 0). Put the pair
+    callHB(kSetVisibility, g_mlB, 0);  // back here, never while a warning holds (held() above) or the BMW navigation draws
+    g_mlShown = g_mlA;
+    g_mlKey = 0;
+    g_mlBgKey = 0;
+    if (g_log)
+      logT("CarPlayMenu: HUD: v2.9.08 6WA HUD: lane pair restored under the bitmap");
+  }
+  if (!g.nl) {  // v2.9.11: the navigation sends no lanes now: both cells empty, nothing stale for a warning to show
+    waLaneCellIn(g_mlShown, g, g_mlKey);
+    waLaneCellIn(g_mlShown == g_mlA ? g_mlB : g_mlA, g, g_mlBgKey);
+    return;
+  }
+  if (waLaneCellIn(g_mlShown == g_mlA ? g_mlB : g_mlA, g, g_mlBgKey)) {
+    static u32 saidBg;
+    if (saidBg < 20 && g_log) {
+      saidBg++;
+      logf1("CarPlayMenu: HUD: v2.9.03 6WA HUD: %u lanes kept in the hidden lane cell under the bitmap", g.nl > 8 ? 8 : g.nl);
+    }
   }
 }
 void miniLaneDraw(const Guide &g) {
@@ -4762,18 +4841,34 @@ bool miniPicture(u16 buf, const Guide &g) {
 }
 // the distance bar (shinjy0720's, MINI car log 2026-12-09: the BMW navigation sends 227 [00 16][metres u32, 500 at most][00], from
 // 500 m down to 0): the set-up's bar, else 0x16; shown within 500 m with its range 0..500 set once (229, the first form), the
-// metres when they moved 5 m, ending byte 02 (ours). Hidden beyond 500 m, at the route's end, and while a warning holds the HUD.
+// metres when they moved 5 m, ending byte 02 (ours). Hidden beyond 500 m and at the route's end (v2.9.07: the hide is sent
+// even if the shown flag was cleared meanwhile, and judged on the guide's hold/gap ticks too); while a warning holds the HUD
+// the bar is the warning's, so it is left alone.
 u16 miniBarH() {
   return hBar ? hBar : 0x16;
 }
-void miniBarHide() {
-  if (!g_mbShown)
+// v2.9.07 (the fork's v2.3.02 fix, lost on the upstream base): the hide goes out whether or not g_mbShown says the bar
+// is shown (in the car the bar stayed at 0 past a maneuver: the flag had been cleared, so no hide was ever sent). While
+// the bar stays hidden the hide is resent at most every 2 s; force (the route's clear) always sends it. Never while a
+// warning holds the HUD: the bar is the warning's then (v2.9.02).
+void miniBarHide(bool force = false) {
+  if (held() || (!smallHud() && !g_mbShown))
     return;
+  u32 now = nowMs();
+  if (!force && !g_mbShown && g_mbHideMs && now - g_mbHideMs < 2000)
+    return;
+  bool was = g_mbShown;
   callHB(kSetVisibility, miniBarH(), 0);
   g_mbShown = g_mbRange = false;
+  g_mbHideMs = now ? now : 1;
+  static u32 said;
+  if (was && said < 20 && g_log) {
+    said++;
+    logT("CarPlayMenu: HUD: v2.9.07 distance bar hidden");
+  }
 }
 void miniBar(const Guide &g) {
-  if (!miniHud())
+  if (!smallHud())  // v2.9.07: a MINI's HUD and a 6WA's polygons (waPoly), as the fork's test profile had it
     return;
   if (held())
     return;
@@ -4784,16 +4879,26 @@ void miniBar(const Guide &g) {
   }
   int val = (int)g.dist;
   if (!g_mbShown || !g_mbRange) {
-    callHB(kSetVisibility, h, 1);
-    u8 r[18];
-    memset(r, 0, 18);
-    be16(r, h);
-    r[10] = (u8)(500 >> 8);
-    r[11] = (u8)500;
-    r[16] = 1;
-    call(0x229, r, 18);
-    g_mbShown = g_mbRange = true;
+    bool was = g_mbShown;
+    if (!was)
+      callHB(kSetVisibility, h, 1);
+    if (!g_mbRange) {
+      u8 r[18];
+      memset(r, 0, 18);
+      be16(r, h);
+      r[10] = (u8)(500 >> 8);
+      r[11] = (u8)500;
+      r[16] = 1;
+      call(0x229, r, 18);
+      g_mbRange = true;
+    }
+    g_mbShown = true;
     g_mbVal = -100;
+    static u32 said;
+    if (!was && said < 20 && g_log) {
+      said++;
+      logf1("CarPlayMenu: HUD: v2.9.07 distance bar shown at %u m", g.dist);
+    }
   }
   int dv = val - g_mbVal;
   if (dv >= 5 || dv <= -5) {
@@ -4987,7 +5092,7 @@ void drawManeuver(const Guide &g, const char *dn, const char *du, u32 level = 0)
   miniLaneDraw(g);  // v1.9.10
   // The frame's distance bar (its handle known from the set-up): we never set its value, so it would show whatever the cluster has
   // (an F30 6WB showed a bar over the speed, PR #13): hidden, on both terminals.
-  if (hBar && !fixedHandles() && !miniHud())  // v1.6.05: with the fixed 6WB handles the bar is CarPlay's distance (routeBar); v1.9.10: a MINI's HUD, miniBar
+  if (hBar && !fixedHandles() && !smallHud())  // v1.6.05: with the fixed 6WB handles the bar is CarPlay's distance (routeBar); v1.9.10: a MINI's HUD, miniBar (v2.9.07: a 6WA's polygons too)
     callHB(kSetVisibility, hBar, 0);
   for (u32 i = 0; i < g_nHide; i++)  // hud_hide: surfaces the cluster shows itself over other content (this terminal only)
     callHB(kSetVisibility, g_hide[i], 0, true);
@@ -5026,7 +5131,7 @@ void drawClear() {  // the state the BMW navigation leaves the terminal in at th
   setText(hUnit, "");
   callHB(kSetVisibility, hStreet, 0);
   routeBarHide();  // v1.6.05
-  miniBarHide();   // v1.9.10
+  miniBarHide(true);  // v1.9.10; v2.9.07: always sent at the route's clear
   laneCellHide();  // v1.7.06 (v1.9.10: and a MINI's lane cells)
   g_shown = false;
   g_onScreen = false;
@@ -10384,6 +10489,7 @@ void *worker(void *) {
     bootFixStep();  // v1.8.04
     hudBackStep();  // v1.9.15
     bgCheck();      // v1.9.16
+    waLaneBgStep();  // v2.9.03: the lane cell kept drawn under the 6WA bitmap
     hudBarStep();   // v2.5
     bool nav = g_navMs && nowMs() - g_navMs < 5000;  // the BMW navigation uses the terminal: it has priority
     if (nav) {
@@ -10397,6 +10503,8 @@ void *worker(void *) {
         bgHide(false);
         g_bgDirty = true;
       }
+      if (held())  // v2.9.02: a camera warning's burst is not the BMW navigation guiding: the lanes go in their cell meanwhile
+        waHeldStep();
       g_onScreen = false;  // v1.7.10: the BMW navigation's picture now, not ours to clear
       if (g_addrShown) {  // v1.8.01: the position drawn again when the BMW navigation is done
         g_addrShown = false;
@@ -10601,9 +10709,7 @@ void *worker(void *) {
     // yields to the camera warning, as up to v1.0 (camera first); the warning's end draws it again (redrawSoon above). Untried on a
     // 6WA: it applies only if that car's navigation answers the distance bar (227) as the 6WB's does (the F54 has no bar).
     if (waitAll(heldNow)) {
-      static Guide hg;
-      if (waPoly() && g_enabled && g_onScreen && readGuide(hg) && hg.active)  // v2.7
-        waLanesHeld(hg);
+      waHeldStep();  // v2.7; v2.9.01: the bitmap too; v2.9.02: no g_onScreen gate
       continue;
     }
     Guide g;
@@ -10657,8 +10763,10 @@ void *worker(void *) {
         zeroAt = 0;
       wasRoute = g.routeOn;
     }
-    if (!have && got && g_onScreen && !g.arrived && g.hold)
+    if (!have && got && g_onScreen && !g.arrived && g.hold) {
+      miniBar(g);  // v2.9.07: the bar's hide judged on the hold ticks too, not only on a live guide
       continue;
+    }
     if (!have) {
       if (!g_onScreen || !g_enabled) {
         lastOk = false;
@@ -10698,8 +10806,11 @@ void *worker(void *) {
         if (g_log)
           logf1("CarPlayMenu: HUD: v1.7.10: route over %u m from the destination: the destination flag for %u s, then cleared",
                 lastRem == ~0u ? 0 : lastRem, kArriveFlagMs / 1000);
-      } else if (flagAt ? t - flagAt < kArriveFlagMs : zeroAt ? t - zeroAt < kCancelMs : t - lastLive < kGuideGapMs)
+      } else if (flagAt ? t - flagAt < kArriveFlagMs : zeroAt ? t - zeroAt < kCancelMs : t - lastLive < kGuideGapMs) {
+        if (got)
+          miniBar(g);  // v2.9.07: as on the hold ticks, the bar does not wait for the gap's end to be hidden
         continue;
+      }
       else {
         if (!flagAt)
           bgTripEnd();  // v1.9.18: stopped away from the destination: no arrival screen, the next route's trip starts anew
@@ -10717,6 +10828,14 @@ void *worker(void *) {
     char dn[9], du[8];
     splitDist(g, dn, du);
     bgRoute(g);  // v1.9.16: the HUD's bitmap (only when what it shows changed)
+    // v2.9.14: a warning that began while the picture went in (the tick's check above is already past): the texts and the
+    // panel / buffer visibility below would land inside it, over the factory's speed limit and camera picture. Look again
+    // here and end the tick as the warning step does (the bitmap hidden, the lanes alone); the state below stays stale, so
+    // the warning's end redraws the whole picture. One terminal only, as waitAll: with copies (a 6WB) the cluster goes on.
+    if (held() && !hasCopies() && waitAll(true)) {
+      waHeldStep();
+      continue;
+    }
     if (g_barWas && !held()) {  // the camera warning is over: distance and unit are written again
       g_barWas = false;
       memset(g_lastNum, 0xff, sizeof g_lastNum);
